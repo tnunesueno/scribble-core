@@ -1,0 +1,62 @@
+# --- Python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+.pytest_cache/
+
+# --- Data and models (too big for git; regenerate with scripts) ---
+data/raw/
+data/processed/
+*.npy
+*.npz
+*.ndjson
+*.pt
+*.pth
+*.ckpt
+*.onnx
+# Exported weight files ARE small and useful; un-ignore if you want them committed:
+# !hw/rtl/weights/*.mem
+
+# --- Quartus (Intel) build output ---
+db/
+incremental_db/
+output_files/
+simulation/
+*.qws
+*.bak
+greybox_tmp/
+
+# --- Vivado (AMD/Xilinx) build output ---
+*.cache/
+*.runs/
+*.sim/
+*.hw/
+*.ip_user_files/
+.Xil/
+*.jou
+*.log
+*.str
+
+# --- Simulation ---
+obj_dir/
+*.vcd
+*.fst
+*.wlf
+sim_build/
+results.xml
+
+# --- C baseline ---
+sw/cpu-baseline/build/
+*.o
+*.elf
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- Claude Code personal notes ---
+CLAUDE.local.md

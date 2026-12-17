@@ -1,0 +1,5 @@
+# Python dependencies for ml/, data/ and tests/.
+# Fill in as you go, pinning versions so the user guide is reproducible, e.g.:
+# torch==X.Y
+# numpy==X.Y
+# pytest==X.Y
