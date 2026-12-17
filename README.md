@@ -38,3 +38,5 @@ Built for Georgia Tech's **Innovate ECE: Ultimate Thread Challenge** (2026-27), 
 
 ## License
 MIT (see `LICENSE`).
+
+Try the [eight-file soft CPU lab](softcore/README.md) for a desktop drawing demo and RISC-V firmware builds.

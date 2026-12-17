@@ -28,3 +28,13 @@ surprises. Change this file FIRST, then the code on both sides.
 - Number of classes: TODO
 - Class list: TODO (file path)
 - How the guess is reported to the display: TODO
+
+## Soft CPU experiment (softcore/)
+
+Independent of the proposed CNN above. Send 784 row-major bytes (0 or 1)
+over 115200 8N1 UART. Wait for one byte (0 circle, 1 square, 2 triangle,
+3 cross) before sending another image. Reset after a partial frame.
+Two bias-free dense layers, 784 × 32 and 32 × 4, use signed byte weights
+in output-major order. Clamp hidden sums to [0,127]. Compare signed
+32-bit scores with ties going to the first class. Four signed byte pairs
+per dot instruction, least significant byte first. See softcore/README.md.
