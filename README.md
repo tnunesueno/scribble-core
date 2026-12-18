@@ -1,83 +1,101 @@
-# Scribble Core · soft CPU lab
+# Scribble Core
 
-Draw a circle, square, triangle or X. Run the same classifier with scalar
-instructions and a four-lane instruction. Check predictions before comparing cycles.
+How does a CPU turn a drawing into a label? Follow a 28 × 28 grayscale image
+through a RISC-V teaching core and compare its answer with NumPy.
+The first run uses random weights. A match tests the implementation.
+Recognition accuracy needs a trained model and labeled drawings.
 
-## Try the desktop version
+## Run one experiment
 
-From the repository root, use Python 3.12 with Tk support.
-
-```sh
-python -m pip install numpy pyserial ziglang==0.13.0
-python host.py train
-python host.py draw
-```
-
-Draw a large centered shape and press Guess. Use Clear between drawings.
-Training uses 800 generated shapes and tests on 200 more. Both sets come
-from the same generator. Accuracy here says little about real handwriting.
-
-## Follow one drawing through eight files
-
-| Source | Architecture question |
-|---|---|
-| host.py | How do strokes become 784 bytes and a trained network become constants? |
-| io.sv | How does UART expose bytes through memory-mapped registers? |
-| runtime.c | How does bare-metal code poll a device and time a call? |
-| memory.sv | Where do instructions, weights, input and stack live? |
-| isa.sv | How are immediate fields reconstructed from instruction bits? |
-| cpu.sv | How does a single-cycle datapath execute a program? |
-| inference.c | How does a dense layer compile into scalar or packed operations? |
-| accelerator.sv | How can four signed products be summed in one instruction? |
-
-## Build and compare
+Use Python 3.12 and Icarus Verilog (iverilog and vvp on PATH), or Verilator
+5 with a C++20 compiler and make. Run from this directory.
 
 ```sh
-python host.py build
-python host.py build --accel
+python -m pip install numpy ziglang==0.13.0 pyserial
+python host.py sim
 ```
 
-Each command retrains and replaces sim_build/firmware.hex. Save the first
-image before building the second. The second enables custom opcode 0x0b.
-The CPU supports the RV32I integer subset used here, without traps, system
-instructions or misaligned accesses. Unknown primary opcodes stall.
+The host compiles bare-metal C, initializes RAM, and computes the expected
+label independently. The testbench clocks 784 bytes into the RX pin,
+samples both reply bytes on TX and fails on a mismatch or timeout.
+Seed 0 should return ID **286**. On the wire that is 0x1e followed by 0x01.
+A one-byte receiver would silently report class 30.
 
-Load all five SV files with cpu as top and firmware.hex in the simulator
-working directory. Drive rx high while asserting reset for several clocks.
-The default clock parameter is 50 MHz. Set HZ to your actual clock.
-For a UART test send each row of host.examples(4, 3) as one 784-byte frame,
-waiting for replies 0, 1, 2, 3 respectively. LED patterns are 001, 010,
-100 and steady 111. Reset after a dropped byte. There is no framing recovery.
+The accelerated seed-0 test passed in Icarus Verilog (WebAssembly build)
+with 4,826,741 simulated cycles including UART. Verilator lint passed for
+both tops. The scalar firmware also matched NumPy on all 345 scores for
+six inputs in RISC-V emulation. These checks use random weights.
+
+Try a different seed or disable the custom instruction.
+
+```sh
+python host.py sim --seed 1
+python host.py sim --scalar
+```
+
+Compare the reported total cycles for the same seed. The scalar build
+uses software multiplication and can take much longer. Totals include
+serial transfer with eight clocks per bit in simulation. For inference
+alone, subtract the values read from the cycle counter around classify().
+Watch the two reads of 0x10008 in the waveform. Cycle counts alone do
+not predict board speed because the clock frequency can also change.
+
+## Eight files, eight ideas
+
+| Source | Concept | What to look for |
+|---|---|---|
+| host.py | Hardware/software interface | Exported arrays become firmware constants and a reference prediction. |
+| io.sv | Serial I/O | A shift register converts timed bits into a byte. LEDs show TX activity. |
+| runtime.c | Bare-metal software | Poll ready bits, collect one frame and time inference. |
+| inference.c | Data locality | Reuse two buffers and pool directly into the smaller output. |
+| memory.sv | Addressing | One 64 KiB RAM holds instructions, parameters, activations and stack. |
+| isa.sv | Instruction encoding | Reconstruct immediates from different instruction layouts. |
+| cpu.sv | Microarchitecture | Trace register reads, execution and writeback. The SIM guard isolates the testbench. |
+| accelerator.sv | Parallelism | Opcode 0x0b computes four signed byte products and sums them. |
+
+## Use the trained CNN
+
+Run the [CNN notebook and exporter](https://github.com/alyfarghali/scribble-core-cnn)
+and pass its model.npz to both firmware and host. The eight source files
+stay the same. Rebuild whenever weights change.
+
+```sh
+python host.py sim --model model.npz
+python host.py draw --model model.npz
+```
+
+The simulator still uses a generated image. Draw uses Tk and the NumPy
+reference. Add --port COM3 to compare with a connected board running the
+same firmware. Replace COM3 with your device. Send 784 row-major bytes
+scaled to 0 through 127 at 115200 8N1. Wait for a little-endian 16-bit
+label before the next drawing. Reset after an incomplete frame.
+
+Three padded 3 × 3 convolutions each use ReLU and 2 × 2 max pooling.
+Their outputs are 8 × 14 × 14, 16 × 7 × 7 and 24 × 3 × 3.
+The last pool drops the unpaired row and column. Flatten channel-first,
+then compute 216 → 64 → 345. Accumulate in signed 32-bit integers.
+Round positive halves up when shifting and clamp hidden results to 0–127.
+Compare final scores directly. The first maximum wins.
+
+## Inside the simulator
+
+Run `python host.py build` to generate files without launching a simulator.
+Run the testbench from sim_build/ so it finds firmware.hex, pixels.hex and
+expected.hex. Compile all five SV files with SIM defined and tb as top.
+Generated files stay out of Git. The linker reserves 4 KiB for the stack.
 
 | Address | Meaning |
 |---|---|
-| 0x0000–0xffff | 64 KiB unified RAM, reset PC 0, stack grows down from 0x10000 |
-| 0x10000 | Status bit 0 RX ready, bit 1 TX busy |
-| 0x10004 | Read consumes a byte, write sends the label and sets LEDs |
+| 0x0000–0xffff | Unified RAM, reset PC 0, stack grows down from 0x10000 |
+| 0x10000 | Status bit 0 RX valid, bit 1 TX busy |
+| 0x10004 | Read consumes a byte, write starts transmission |
 | 0x10008 | Free-running cycle counter |
 
-Compare the difference between the two counter reads around classify in
-the waveform. Firmware also stores it in elapsed. The UART returns only
-the prediction. After board integration run python host.py draw --port COM3
-with your actual port and the model matching the loaded firmware.
-
-## Hardware limits
-
-This is a simulation-first prototype. The two asynchronous memory reads
-can consume substantial distributed RAM. For synchronous block RAM add
-fetch and load wait states. Board pin constraints, timing closure, RTL
-simulation and physical tests are outstanding. No speedup is claimed.
-
-
-## Data format
-
-Send 784 row-major bytes (0 or 1)
-over 115200 8N1 UART. Wait for one byte (0 circle, 1 square, 2 triangle,
-3 cross) before sending another image. Reset after a partial frame.
-Two bias-free dense layers, 784 × 32 and 32 × 4, use signed byte weights
-in output-major order. Clamp hidden sums to [0,127]. Compare signed
-32-bit scores with ties going to the first class. Four signed byte pairs
-per dot instruction, least significant byte first. See softcore/README.md.
+For hardware, omit SIM and choose cpu as top. The core implements an
+integer subset without traps or misaligned accesses. Its asynchronous RAM
+reads may use substantial distributed memory. Adapting to synchronous
+block RAM would require wait states. Board constraints, timing closure,
+resource usage and physical UART operation remain unverified.
 
 ## Georgia Tech Systems & Architecture challenge
 

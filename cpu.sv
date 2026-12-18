@@ -79,3 +79,58 @@ module cpu #(parameter integer HZ=50000000)(
         end
     end
 endmodule
+
+// Simulation only. Exercise the pins a host would actually use.
+`ifdef SIM
+module tb;
+    localparam integer TICKS = 8;
+    logic clk=0, reset=1, rx=1;
+    wire tx;
+    wire [2:0] led;
+    logic [7:0] pixels [0:783];
+    logic [15:0] expected [0:0];
+    logic [7:0] lo, hi;
+    cpu #(115200*TICKS) dut(clk,reset,rx,tx,led);
+    always #1 clk = ~clk;
+
+    task automatic send_byte(input logic [7:0] value);
+        rx=0;
+        repeat(TICKS) @(negedge clk);
+        for (int i=0; i<8; ++i) begin
+            rx=value[i];
+            repeat(TICKS) @(negedge clk);
+        end
+        rx=1;
+        repeat(TICKS) @(negedge clk);
+    endtask
+
+    task automatic read_byte(output logic [7:0] value);
+        @(negedge tx);
+        repeat(TICKS+TICKS/2) @(negedge clk);
+        for (int i=0; i<8; ++i) begin
+            value[i]=tx;
+            repeat(TICKS) @(negedge clk);
+        end
+        if (tx !== 1) $fatal(1,"Bad stop bit");
+    endtask
+
+    initial begin
+        $readmemh("pixels.hex",pixels);
+        $readmemh("expected.hex",expected);
+        repeat(5) @(negedge clk);
+        reset=0;
+        for (int i=0; i<784; ++i) send_byte(pixels[i]);
+        read_byte(lo);
+        read_byte(hi);
+        if ({hi,lo} !== expected[0])
+            $fatal(1,"Expected %d, received %d",expected[0],{hi,lo});
+        $display("PASS class=%0d total_cycles=%0d",{hi,lo},dut.cycles);
+        $finish;
+    end
+
+    initial begin
+        repeat(200000000) @(posedge clk);
+        $fatal(1,"UART timeout at PC %h",dut.pc);
+    end
+endmodule
+`endif

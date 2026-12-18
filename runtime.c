@@ -17,6 +17,8 @@ void run(void) {
         int label = classify(pixels);
         elapsed = REG(8)-start;
         while (REG(0)&2) {}
-        REG(4) = label;
+        REG(4) = label & 255;
+        while (REG(0)&2) {}
+        REG(4) = label >> 8;
     }
 }

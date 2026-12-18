@@ -17,7 +17,7 @@ module io #(parameter integer HZ=50000000)(
             sync<=1; line<=1;
         end else begin
             if(take) valid<=0;
-            if(!rbit) begin
+            if(rbit==0) begin
                 if(!line) begin rtime<=BIT_TICKS/2-1; rbit<=1; end
             end else if(rtime!=0) rtime<=rtime-1;
             else begin
@@ -33,12 +33,7 @@ module io #(parameter integer HZ=50000000)(
             end
             if(send && !busy) begin
                 frame<={1'b1,data,1'b0}; left<=10; ttime<=BIT_TICKS-1;
-                case(data)
-                    0: led<=3'b001;
-                    1: led<=3'b010;
-                    2: led<=3'b100;
-                    default: led<=3'b111;
-                endcase
+                led <= {led[1:0], ~led[0]}; // activity indicator, one update per UART byte
             end else if(busy) begin
                 if(ttime!=0) ttime<=ttime-1;
                 else begin

@@ -1,74 +1,65 @@
-"""Drawing input, deterministic toy model and firmware build for Scribble Core."""
+"""Build the CNN firmware and prepare a self-checking UART simulation."""
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+
 import numpy as np
 
 BUILD = Path("sim_build")
-NAMES = ("Circle", "Square", "Triangle", "Cross")
+SHAPES = [(8, 1, 3, 3), (16, 8, 3, 3), (24, 16, 3, 3), (64, 216), (345, 64)]
 
 
-def stroke(image, a, b):
-    points = np.linspace(a, b, 64).round().astype(int)
-    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
-        x, y = (points + (dx, dy)).clip(0, 27).T
-        image[y, x] = 1
-
-
-def examples(count, seed):
+def random_model(seed):
+    """A deterministic test fixture. Predictions have no semantic meaning."""
     rng = np.random.default_rng(seed)
-    angle = np.linspace(0, 2*np.pi, 25)
-    shapes = [np.stack([np.cos(angle), np.sin(angle)], axis=1),
-              [[-1,-1],[1,-1],[1,1],[-1,1],[-1,-1]],
-              [[0,-1],[1,1],[-1,1],[0,-1]],
-              [[-1,-1],[1,1],[-1,1],[1,-1]]]
-    images = np.zeros((count, 28, 28), dtype=np.int8)
-    for i, image in enumerate(images):
-        points = np.array(shapes[i % 4])*rng.uniform(8, 11, 2)
-        points += rng.uniform(11.5, 14.5, 2)
-        points += rng.normal(0, 0.45, points.shape)
-        for j, pair in enumerate(zip(points, points[1:])):
-            if i % 4 != 3 or j != 1:
-                stroke(image, *pair)
-    return images.reshape(count, 784)
+    model = {"names": np.array([f"Test {i}" for i in range(345)])}
+    for i, shape in enumerate(SHAPES):
+        model[f"w{i}"] = rng.integers(-32, 33, shape, dtype=np.int8)
+        model[f"b{i}"] = rng.integers(-500, 501, shape[0], dtype=np.int32)
+        model[f"s{i}"] = [6, 8, 8, 8, 0][i]
+    return model
 
 
-def predict(x, w1, w2):
-    hidden = (x.astype(np.int32) @ w1.T).clip(0, 127)
-    return (hidden @ w2.T).argmax(axis=-1)
+def reference(model, pixels):
+    """Independent integer implementation using NumPy, channels first."""
+    x = pixels.astype(np.int32).reshape(1, 28, 28)
+    for i in range(5):
+        w, b = model[f"w{i}"], model[f"b{i}"]
+        if i < 3:
+            padded = np.pad(x, ((0, 0), (1, 1), (1, 1)))
+            patches = np.lib.stride_tricks.sliding_window_view(padded, (3, 3), axis=(1, 2))
+            x = np.einsum("cyxij,fcij->fyx", patches, w, dtype=np.int32) + b[:, None, None]
+        else:
+            x = w @ x.flatten() + b
+        if i == 4:
+            return x  # compare raw scores before rounding
+        shift = int(model[f"s{i}"])
+        x = ((x + (1 << shift)//2) >> shift).clip(0, 127)
+        if i < 3:
+            size = x.shape[1] // 2
+            x = x[:, :2*size, :2*size].reshape(len(w), size, 2, size, 2).max((2, 4))
 
 
-def train():
-    x = examples(800, 1).astype(np.float32)
-    target = np.eye(4, dtype=np.float32)[np.arange(len(x)) % 4]
-    rng = np.random.default_rng(2)
-    a = rng.normal(0, .05, (784, 32)).astype(np.float32)
-    b = rng.normal(0, .15, (32, 4)).astype(np.float32)
-    for _ in range(12):
-        for ids in np.array_split(rng.permutation(len(x)), 25):
-            h = np.maximum(x[ids] @ a, 0)
-            z = h @ b
-            p = np.exp(z - z.max(axis=1, keepdims=True))
-            delta = (p / p.sum(axis=1, keepdims=True) - target[ids]) / len(ids)
-            a -= .08 * x[ids].T @ ((delta @ b.T) * (h > 0))
-            b -= .08 * h.T @ delta
-    weights = [np.rint(w.T * scale).clip(-127, 127).astype(np.int8)
-               for w, scale in [(a, 20), (b, 100)]]
-    labels = predict(examples(200, 3), *weights)
-    print("Synthetic holdout:", sum(labels == np.arange(200) % 4), "/ 200")
-    BUILD.mkdir(exist_ok=True)
-    np.savez(BUILD / "model.npz", w1=weights[0], w2=weights[1])
+def write_weights(model):
+    if len(model["names"]) != 345:
+        raise ValueError("Expected 345 class names")
     with (BUILD / "weights.h").open("w") as out:
-        for i, w in enumerate(weights, 1):
-            print(f"static const signed char w{i}[] __attribute__((aligned(4))) = {{", file=out)
-            for row in w:
-                print(",".join(map(str, row)) + ",", file=out)
-            print("};", file=out)
+        for i, shape in enumerate(SHAPES):
+            w, b, shift = model[f"w{i}"], model[f"b{i}"], int(model[f"s{i}"])
+            if (w.shape != shape or w.dtype != np.int8 or b.shape != (shape[0],)
+                    or b.dtype != np.int32 or not 0 <= shift <= 16):
+                raise ValueError(f"Check the CNN export at layer {i}")
+            print(f"#define s{i} {shift}", file=out)
+            for name, kind, array in [(f"w{i}", "signed char", w), (f"b{i}", "int", b)]:
+                print(f"static const {kind} {name}[] = {{", file=out)
+                for row in array.reshape(shape[0], -1):
+                    print(",".join(map(str, row)) + ",", file=out)
+                print("};", file=out)
 
 
 def build(accel):
-    train()
     def zig(*args):
         subprocess.run([sys.executable, "-m", "ziglang", *args], cwd=BUILD, check=True)
     (BUILD / "link.ld").write_text("""
@@ -92,11 +83,42 @@ def build(accel):
     np.savetxt(BUILD / "firmware.hex", words, fmt="%08x")
 
 
-def draw(port):
+def prepare(model, accel, seed):
+    BUILD.mkdir(exist_ok=True)
+    write_weights(model)
+    build(accel)
+    pixels = np.random.default_rng(seed).integers(0, 128, 784, dtype=np.int8)
+    label = reference(model, pixels).argmax()
+    np.savetxt(BUILD / "pixels.hex", pixels, fmt="%02x")
+    np.savetxt(BUILD / "expected.hex", [label], fmt="%04x")
+    print(f"Expected ID {label} ({model['names'][label]})")
+
+
+def simulate():
+    rtl = ["cpu.sv", "isa.sv", "memory.sv", "io.sv", "accelerator.sv"]
+    if shutil.which("iverilog"):
+        subprocess.run(["iverilog", "-g2012", "-DSIM", "-s", "tb",
+                        "-o", BUILD / "tb.vvp", *rtl], check=True)
+        subprocess.run(["vvp", "tb.vvp"], cwd=BUILD, check=True)
+    else:
+        subprocess.run(["verilator", "--binary", "--timing", "-DSIM",
+                        "--top-module", "tb", *rtl], check=True)
+        subprocess.run([Path("obj_dir/Vtb").resolve()], cwd=BUILD, check=True)
+
+
+def stroke(image, a, b):
+    points = np.linspace(a, b, 64).round().astype(int)
+    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        x, y = (points + (dx, dy)).clip(0, 27).T
+        image[y, x] = 127
+
+
+
+def draw(model, port):
     import tkinter as tk
     import serial
-    model = np.load(BUILD / "model.npz")
-    board = serial.Serial(port, 115200, timeout=3) if port else None
+    names = model["names"]
+    board = serial.Serial(port, 115200, timeout=15) if port else None
     root = tk.Tk()
     root.title("Scribble Core")
     canvas = tk.Canvas(root, width=336, height=336, bg="#162039")
@@ -118,12 +140,13 @@ def draw(port):
     def guess():
         if not image.any():
             return
-        name = NAMES[predict(image.ravel(), model["w1"], model["w2"])]
+        name = names[reference(model, image).argmax()]
         result = "Local: " + name
         if board:
             board.write(image.tobytes())
-            reply = board.read(1)
-            result += "   FPGA: " + (NAMES[reply[0]] if reply and reply[0]<4 else "Reset board")
+            reply = board.read(2)
+            label_id = int.from_bytes(reply, "little")
+            result += "   FPGA: " + (names[label_id] if len(reply)==2 and label_id<345 else "Reset board")
         label.set(result)
 
     canvas.bind("<Button-1>", paint)
@@ -138,14 +161,22 @@ def draw(port):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["build", "draw", "train"])
-    parser.add_argument("--port")
-    parser.add_argument("--accel", action="store_true")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["build", "sim", "draw"])
+    parser.add_argument("--model", type=Path, help="model.npz from the CNN exporter")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--scalar", action="store_true", help="disable packed dot products")
+    parser.add_argument("--port", help="optional UART for the drawing window")
     args = parser.parse_args()
-    if args.action == "build":
-        build(args.accel)
-    elif args.action == "train":
-        train()
+    if args.model:
+        with np.load(args.model, allow_pickle=False) as data:
+            model = dict(data)
     else:
-        draw(args.port)
+        print("Random weights for testing only")
+        model = random_model(args.seed)
+    if args.action == "draw":
+        draw(model, args.port)
+    else:
+        prepare(model, not args.scalar, args.seed)
+        if args.action == "sim":
+            simulate()
