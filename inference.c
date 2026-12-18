@@ -44,7 +44,7 @@ static byte activate(int sum, int shift) {
 // so we never have to store an unpooled feature map.
 static void conv(const byte *src, byte *dst, int side, int channels,
                  int filters, const byte *weights, const int *bias, int shift) {
-    byte patch[16*9];
+    byte patch[MAX_CHANNELS*9];
     int width = side/2;
     for (int y=0; y<2*width; ++y) {
         for (int x=0; x<2*width; ++x) {
@@ -65,19 +65,30 @@ static void conv(const byte *src, byte *dst, int side, int channels,
     }
 }
 
-int classify(const byte *pixels) {
-    static byte a[8*14*14], b[16*7*7];
-    conv(pixels, a, 28, 1, 8, w0, b0, s0);
-    conv(a, b, 14, 8, 16, w1, b1, s1);
-    conv(b, a, 7, 16, 24, w2, b2, s2);
+void classify(const byte *pixels, int *labels) {
+    // The host sizes these two reusable buffers from the exported model.
+    static byte a[BUFFER_A], b[BUFFER_B];
+    conv(pixels, a, 28, 1, C1, w0, b0, s0);
+    conv(a, b, 14, C1, C2, w1, b1, s1);
+    conv(b, a, 7, C2, C3, w2, b2, s2);
 
-    for (int i=0; i<64; ++i)
-        b[i] = activate(b3[i] + dot(a, w3+i*216, 216), s3);
+    for (int i=0; i<HIDDEN; ++i)
+        b[i] = activate(b3[i] + dot(a, w3+i*FLAT, FLAT), s3);
 
-    int best = -2147483647, label = 0;
+    // Insert each new score into a three-place leaderboard. Earlier IDs win ties.
+    int best[3] = {-2147483647, -2147483647, -2147483647};
+    labels[0] = labels[1] = labels[2] = 0;
     for (int i=0; i<345; ++i) {
-        int score = b4[i] + dot(b, w4+i*64, 64);
-        if (score > best) { best = score; label = i; }
+        int score = b4[i] + dot(b, w4+i*HIDDEN, HIDDEN);
+        for (int j=0; j<3; ++j) {
+            if (score <= best[j]) continue;
+            for (int k=2; k>j; --k) {
+                best[k] = best[k-1];
+                labels[k] = labels[k-1];
+            }
+            best[j] = score;
+            labels[j] = i;
+            break;
+        }
     }
-    return label;
 }

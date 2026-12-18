@@ -46,7 +46,15 @@ def write_weights(model):
     if len(model["names"]) != 345:
         raise ValueError("Expected 345 class names")
     with (BUILD / "weights.h").open("w") as out:
-        for i, shape in enumerate(SHAPES):
+        a, b, c, h = [len(model[f"w{i}"]) for i in range(4)]
+        if min(a,b,c,h) < 1 or max(a,b) > 128:
+            raise ValueError("Check channel counts (first two must be 1-128)")
+        shapes = [(a,1,3,3), (b,a,3,3), (c,b,3,3), (h,c*9), (345,h)]
+        sizes = dict(C1=a, C2=b, C3=c, HIDDEN=h, FLAT=c*9, MAX_CHANNELS=max(a,b),
+                     BUFFER_A=max(a*196,c*9), BUFFER_B=max(b*49,h))
+        for key, value in sizes.items():
+            print(f"#define {key} {value}", file=out)
+        for i, shape in enumerate(shapes):
             w, b, shift = model[f"w{i}"], model[f"b{i}"], int(model[f"s{i}"])
             if (w.shape != shape or w.dtype != np.int8 or b.shape != (shape[0],)
                     or b.dtype != np.int32 or not 0 <= shift <= 16):
@@ -70,7 +78,7 @@ def build(accel):
         .rodata : { *(.rodata*) *(.srodata*) }
         .data : { *(.data*) *(.sdata*) }
         .bss : { *(.bss*) *(.sbss*) }
-        ASSERT(. < 61440, "reserve 4 KiB stack")
+        ASSERT(. < 192512, "reserve 4 KiB stack")
     }""")
     for unit in ("runtime", "inference"):
         zig("clang", "-cc1", "-triple", "riscv32-unknown-elf", "-emit-obj",
@@ -79,8 +87,12 @@ def build(accel):
     zig("ld.lld", "-T", "link.ld", "--no-relax", "--oformat=binary",
         "runtime.o", "inference.o", "-o", "firmware.bin")
     binary = (BUILD / "firmware.bin").read_bytes()
-    words = np.frombuffer(binary.ljust(65536, b"\0"), dtype="<u4")
+    words = np.frombuffer(binary.ljust(196608, b"\0"), dtype="<u4")
     np.savetxt(BUILD / "firmware.hex", words, fmt="%08x")
+
+
+def top_three(model, pixels):
+    return np.argsort(-reference(model, pixels), kind="stable")[:3]
 
 
 def prepare(model, accel, seed):
@@ -88,10 +100,10 @@ def prepare(model, accel, seed):
     write_weights(model)
     build(accel)
     pixels = np.random.default_rng(seed).integers(0, 128, 784, dtype=np.int8)
-    label = reference(model, pixels).argmax()
+    labels = top_three(model, pixels)
     np.savetxt(BUILD / "pixels.hex", pixels, fmt="%02x")
-    np.savetxt(BUILD / "expected.hex", [label], fmt="%04x")
-    print(f"Expected ID {label} ({model['names'][label]})")
+    np.savetxt(BUILD / "expected.hex", labels, fmt="%04x")
+    print("Expected IDs", labels, model["names"][labels])
 
 
 def simulate():
@@ -140,18 +152,22 @@ def draw(model, port):
     def guess():
         if not image.any():
             return
-        name = names[reference(model, image).argmax()]
-        result = "Local: " + name
+        guesses = top_three(model, image)
+        result = "Local guesses" + "".join(
+            f"\n{rank}. {names[i]}" for rank, i in enumerate(guesses, 1))
         if board:
             board.write(image.tobytes())
-            reply = board.read(2)
-            label_id = int.from_bytes(reply, "little")
-            result += "   FPGA: " + (names[label_id] if len(reply)==2 and label_id<345 else "Reset board")
+            ids = np.frombuffer(board.read(6), dtype=np.uint8)
+            if len(ids) == 6 and np.all(ids.view("<u2") < 345):
+                result += "\nFPGA guesses" + "".join(
+                    f"\n{rank}. {names[i]}" for rank, i in enumerate(ids.view("<u2"), 1))
+            else:
+                result += "\nReset board and try again"
         label.set(result)
 
     canvas.bind("<Button-1>", paint)
     canvas.bind("<B1-Motion>", paint)
-    tk.Label(root, textvariable=label).pack()
+    tk.Label(root, textvariable=label, justify="left").pack()
     tk.Button(root, text="Guess", command=guess).pack(side="left")
     tk.Button(root, text="Clear", command=lambda: (canvas.delete("all"), image.fill(0),
                                                    label.set("Draw again"))).pack(side="right")

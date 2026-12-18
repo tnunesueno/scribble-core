@@ -16,15 +16,10 @@ python host.py sim
 ```
 
 The host compiles bare-metal C, initializes RAM, and computes the expected
-label independently. The testbench clocks 784 bytes into the RX pin,
-samples both reply bytes on TX and fails on a mismatch or timeout.
-Seed 0 should return ID **286**. On the wire that is 0x1e followed by 0x01.
+three highest-scoring labels independently. The testbench clocks 784 bytes
+into RX, reads six bytes from TX and checks all three results in order.
+Seed 0 should return **286, 287, 33**. The first ID is 0x1e followed by 0x01.
 A one-byte receiver would silently report class 30.
-
-The accelerated seed-0 test passed in Icarus Verilog (WebAssembly build)
-with 4,826,741 simulated cycles including UART. Verilator lint passed for
-both tops. The scalar firmware also matched NumPy on all 345 scores for
-six inputs in RISC-V emulation. These checks use random weights.
 
 Try a different seed or disable the custom instruction.
 
@@ -37,7 +32,7 @@ Compare the reported total cycles for the same seed. The scalar build
 uses software multiplication and can take much longer. Totals include
 serial transfer with eight clocks per bit in simulation. For inference
 alone, subtract the values read from the cycle counter around classify().
-Watch the two reads of 0x10008 in the waveform. Cycle counts alone do
+Watch the two reads of 0x30008 in the waveform. Cycle counts alone do
 not predict board speed because the clock frequency can also change.
 
 ## Eight files, eight ideas
@@ -48,7 +43,7 @@ not predict board speed because the clock frequency can also change.
 | io.sv | Serial I/O | A shift register converts timed bits into a byte. LEDs show TX activity. |
 | runtime.c | Bare-metal software | Poll ready bits, collect one frame and time inference. |
 | inference.c | Data locality | Reuse two buffers and pool directly into the smaller output. |
-| memory.sv | Addressing | One 64 KiB RAM holds instructions, parameters, activations and stack. |
+| memory.sv | Addressing | One 192 KiB RAM holds instructions, parameters, activations and stack. |
 | isa.sv | Instruction encoding | Reconstruct immediates from different instruction layouts. |
 | cpu.sv | Microarchitecture | Trace register reads, execution and writeback. The SIM guard isolates the testbench. |
 | accelerator.sv | Parallelism | Opcode 0x0b computes four signed byte products and sums them. |
@@ -67,15 +62,22 @@ python host.py draw --model model.npz
 The simulator still uses a generated image. Draw uses Tk and the NumPy
 reference. Add --port COM3 to compare with a connected board running the
 same firmware. Replace COM3 with your device. Send 784 row-major bytes
-scaled to 0 through 127 at 115200 8N1. Wait for a little-endian 16-bit
-label before the next drawing. Reset after an incomplete frame.
+scaled to 0 through 127 at 115200 8N1. Wait for three little-endian 16-bit
+labels in ranked order before the next drawing. Reset after an incomplete frame.
 
 Three padded 3 × 3 convolutions each use ReLU and 2 × 2 max pooling.
-Their outputs are 8 × 14 × 14, 16 × 7 × 7 and 24 × 3 × 3.
+The random fixture outputs are 8 × 14 × 14, 16 × 7 × 7 and 24 × 3 × 3.
 The last pool drops the unpaired row and column. Flatten channel-first,
 then compute 216 → 64 → 345. Accumulate in signed 32-bit integers.
 Round positive halves up when shifting and clamp hidden results to 0–127.
-Compare final scores directly. The first maximum wins.
+Compare final scores directly. Lower IDs win ties.
+
+With --model the host derives channel counts and hidden width from the
+export. The larger notebook defaults use 16, 32 and 64 channels, followed by
+576 → 128 → 345. Batch normalization is folded into the weights by export.py.
+If the firmware exceeds RAM, reduce hidden neurons or filters. This simulation
+uses a larger address space than the original 64 KiB design. Rebuild firmware
+and hardware together because the UART addresses and reply format changed.
 
 ## Inside the simulator
 
@@ -86,10 +88,10 @@ Generated files stay out of Git. The linker reserves 4 KiB for the stack.
 
 | Address | Meaning |
 |---|---|
-| 0x0000–0xffff | Unified RAM, reset PC 0, stack grows down from 0x10000 |
-| 0x10000 | Status bit 0 RX valid, bit 1 TX busy |
-| 0x10004 | Read consumes a byte, write starts transmission |
-| 0x10008 | Free-running cycle counter |
+| 0x0000–0x2ffff | Unified RAM, reset PC 0, stack grows down from 0x30000 |
+| 0x30000 | Status bit 0 RX valid, bit 1 TX busy |
+| 0x30004 | Read consumes a byte, write starts transmission |
+| 0x30008 | Free-running cycle counter |
 
 For hardware, omit SIM and choose cpu as top. The core implements an
 integer subset without traps or misaligned accesses. Its asynchronous RAM

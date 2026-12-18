@@ -12,17 +12,17 @@ module cpu #(parameter integer HZ=50000000)(
     wire [4:0] offset={addr[1:0],3'b0};
     wire [3:0] enables=f==0 ? 4'b0001 : f==1 ? 4'b0011 : 4'b1111;
     wire store=!reset && op==7'h23;
-    wire [3:0] mask=store && addr<65536 ? enables<<addr[1:0] : 0;
+    wire [3:0] mask=store && addr<32'h30000 ? enables<<addr[1:0] : 0;
     wire valid,busy;
     wire [7:0] received;
-    wire [31:0] load=addr==65536 ? {30'b0,busy,valid} :
-                     addr==65540 ? {24'b0,received} :
-                     addr==65544 ? cycles : q>>offset;
+    wire [31:0] load=addr==32'h30000 ? {30'b0,busy,valid} :
+                     addr==32'h30004 ? {24'b0,received} :
+                     addr==32'h30008 ? cycles : q>>offset;
     isa decode(ins,imm);
-    memory mem(clk,pc[15:0],addr[15:0],b<<offset,mask,ins,q);
+    memory mem(clk,pc[17:0],addr[17:0],b<<offset,mask,ins,q);
     accelerator lanes(a,b,dot);
-    io #(HZ) uart(clk,reset,rx,op==3 && addr==65540,
-                  store && addr==65540,b[7:0],tx,valid,busy,received,led);
+    io #(HZ) uart(clk,reset,rx,op==3 && addr==32'h30004,
+                  store && addr==32'h30004,b[7:0],tx,valid,busy,received,led);
 
     logic writeback,branch;
     always_comb begin
@@ -88,7 +88,7 @@ module tb;
     wire tx;
     wire [2:0] led;
     logic [7:0] pixels [0:783];
-    logic [15:0] expected [0:0];
+    logic [15:0] expected [0:2];
     logic [7:0] lo, hi;
     cpu #(115200*TICKS) dut(clk,reset,rx,tx,led);
     always #1 clk = ~clk;
@@ -120,11 +120,14 @@ module tb;
         repeat(5) @(negedge clk);
         reset=0;
         for (int i=0; i<784; ++i) send_byte(pixels[i]);
-        read_byte(lo);
-        read_byte(hi);
-        if ({hi,lo} !== expected[0])
-            $fatal(1,"Expected %d, received %d",expected[0],{hi,lo});
-        $display("PASS class=%0d total_cycles=%0d",{hi,lo},dut.cycles);
+        for (int rank=0; rank<3; ++rank) begin
+            read_byte(lo);
+            read_byte(hi);
+            if ({hi,lo} !== expected[rank])
+                $fatal(1,"Expected %d, received %d",expected[rank],{hi,lo});
+            $display("Guess %0d = %0d",rank+1,{hi,lo});
+        end
+        $display("PASS total_cycles=%0d",dut.cycles);
         $finish;
     end
 
