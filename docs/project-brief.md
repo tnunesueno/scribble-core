@@ -33,11 +33,25 @@ Source: https://sewb.ece.gatech.edu/thread-challenge/ (checked Dec 2026; re-chec
 - People's Choice: $500
 
 ## Our pitch
-Draw a doodle; our FPGA neural-net accelerator guesses it live, racing a CPU.
-Thread story: why companies build specialized AI chips.
+You draw something, and a neural net running on a chip we designed guesses what it is.
+Thread story: why AI needs special hardware, and here's a small one we built.
 
-## Planned standout features
-- Live guessing after every stroke, with guesses/sec for CPU vs. FPGA
-- Physical precision switch (8-bit vs 4-bit) showing the speed/accuracy trade-off
-- Visualization of the accelerator working
-- Timed game mode with a leaderboard
+## Scope
+Keep:
+- Drawing input (mouse)
+- Small quantized CNN running on our MAC array
+- Screen showing the drawing and the guess
+- Optional: one dial for how many MAC units are active, with guess time on screen
+
+Cut (deliberately; past winners were simple and coherent):
+- Live CPU race (measure the CPU once for the video/summary instead)
+- Precision switch
+- Hardware visualization screen
+- Leaderboard / timed game mode
+- Guessing after every stroke (a "guess" button is fine)
+
+## Where technical depth comes from
+- How we designed the MAC array and why it's shaped that way
+- Accuracy cost of quantizing to 8-bit (a number)
+- Measurements: guess time vs. number of MAC units, and vs. a CPU
+- A real problem we hit and how we fixed it

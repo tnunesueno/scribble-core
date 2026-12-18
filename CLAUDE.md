@@ -1,11 +1,22 @@
 # Scribble Core: project context for Claude Code
 
 ## What this is
-A doodle-recognition game for the Georgia Tech Innovate ECE Thread Challenge
-(Systems & Architecture thread). A user draws; a small quantized CNN running on a
-custom FPGA accelerator guesses the drawing live, racing the same net on a CPU.
-The point of the project is to teach systems architecture: why specialized
-hardware (like NPUs/TPUs) beats general-purpose CPUs for neural nets.
+A doodle-recognition project for the Georgia Tech Innovate ECE Thread Challenge
+(Systems & Architecture thread). A user draws something, presses "guess", and a
+small quantized CNN running on a MAC array we designed on an FPGA says what it is.
+
+One idea carries the project: the MAC array (many multiply-accumulate units
+working in parallel), which is how real AI chips (NPUs/TPUs) work.
+
+## Scope: keep it simple
+The project is deliberately small and coherent. In scope:
+- Drawing input (mouse), the CNN on our MAC array, a screen showing drawing + guess.
+- Optional: one dial setting how many MAC units are active, with guess time on screen.
+Out of scope (do not add or suggest unless we ask): live CPU-vs-FPGA race,
+precision switch, hardware visualization screen, leaderboard/timed game mode,
+guessing after every stroke.
+Technical depth comes from explaining and measuring the design (MAC array design,
+quantization accuracy cost, guess time vs. MAC units and vs. a CPU), not from more features.
 
 ## Team and stage
 - Two students, early in the project. The repo is a skeleton: most files only
@@ -24,8 +35,9 @@ hardware (like NPUs/TPUs) beats general-purpose CPUs for neural nets.
   bit-for-bit (same rounding, saturation, layer order). It is the source of truth
   for hardware debugging.
 - `hw/rtl/` (SystemVerilog): MAC array accelerator, controller, weight ROM,
-  drawing input capture, VGA/HDMI output.
-- `sw/cpu-baseline/` (C): same integer net on a CPU, for the speed comparison.
+  drawing input capture, VGA/HDMI output (drawing + guess, and guess time).
+- `sw/cpu-baseline/` (C): same integer net on a CPU. Used only to measure a
+  comparison for the video and summary sheet; it is not part of the live demo.
 - `docs/interface-spec.md`: the contract between ml/ and hw/ (number formats,
   shapes, file formats). Any change to it must be made in that file first.
 

@@ -1,6 +1,6 @@
 # Scribble Core
 
-Draw a doodle and a neural net running on our own FPGA hardware guesses it live, racing a CPU running the same net.
+Draw something, and a neural net running on a chip we designed guesses what it is.
 
 Built for Georgia Tech's **Innovate ECE: Ultimate Thread Challenge** (2026-27), **Systems & Architecture** thread.
 
@@ -8,10 +8,10 @@ Built for Georgia Tech's **Innovate ECE: Ultimate Thread Challenge** (2026-27), 
 - TODO: name, name
 
 ## How it works (short version)
-1. You draw on a <TODO: mouse / touchscreen>.
+1. You draw with a mouse and press "guess".
 2. The drawing is shrunk to a small grayscale image.
-3. A small quantized CNN runs on our custom FPGA accelerator and, in parallel, on a CPU.
-4. Both guesses and their speed are shown on screen.
+3. A small quantized CNN runs on our MAC array, a grid of multiply-accumulate units on the FPGA that work in parallel, like the AI chips in phones and data centers.
+4. The guess (and how long it took) is shown on screen.
 
 ## Repo layout
 | Folder | What's in it |
@@ -19,7 +19,7 @@ Built for Georgia Tech's **Innovate ECE: Ultimate Thread Challenge** (2026-27), 
 | `docs/` | Interface spec, design notes, decision log, user-guide drafts |
 | `ml/` | Training, quantization, weight export, bit-exact golden model |
 | `hw/` | RTL, testbenches, pin constraints, build scripts |
-| `sw/cpu-baseline/` | Same net on a CPU, for the speed race |
+| `sw/cpu-baseline/` | Same net on a CPU, to measure a speed comparison |
 | `data/` | Dataset download script (data itself is not committed) |
 | `tests/` | Python tests (golden model vs. float model, etc.) |
 | `media/` | Build photos, screenshots, demo clips |
@@ -30,7 +30,7 @@ Built for Georgia Tech's **Innovate ECE: Ultimate Thread Challenge** (2026-27), 
 - [ ] Golden model matches quantized model
 - [ ] MAC array passes testbench
 - [ ] End-to-end on board
-- [ ] CPU baseline + speed comparison
+- [ ] Measurements: guess time vs. MAC units, and vs. CPU
 - [ ] Videos, user guide, summary sheet
 
 ## Credits
