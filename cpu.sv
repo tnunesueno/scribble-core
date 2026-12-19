@@ -1,4 +1,4 @@
-module cpu #(parameter integer HZ=50000000)(
+module cpu #(parameter integer HZ=50000000, LANES=16)(
     input logic clk,reset,rx, output logic tx, output logic [2:0] led);
     logic [31:0] pc,next_pc,regs[0:31],result,cycles;
     wire [31:0] ins,imm,q,dot;
@@ -12,15 +12,20 @@ module cpu #(parameter integer HZ=50000000)(
     wire [4:0] offset={addr[1:0],3'b0};
     wire [3:0] enables=f==0 ? 4'b0001 : f==1 ? 4'b0011 : 4'b1111;
     wire store=!reset && op==7'h23;
-    wire [3:0] mask=store && addr<32'h30000 ? enables<<addr[1:0] : 0;
+    wire [3:0] bytes=enables<<addr[1:0];
+    wire [3:0] mask=store && addr<32'h30000 ? bytes : 0;
+    wire engine=addr[31:16]==16'h0004;   // 0x40000-0x4ffff belongs to the MAC engine
+    wire [31:0] engine_q;
     wire valid,busy;
     wire [7:0] received;
     wire [31:0] load=addr==32'h30000 ? {30'b0,busy,valid} :
                      addr==32'h30004 ? {24'b0,received} :
-                     addr==32'h30008 ? cycles : q>>offset;
+                     addr==32'h30008 ? cycles :
+                     engine ? engine_q : q>>offset;
     isa decode(ins,imm);
     memory mem(clk,pc[17:0],addr[17:0],b<<offset,mask,ins,q);
     accelerator lanes(a,b,dot);
+    mac_engine #(LANES) mac(clk,reset,store && engine,addr[15:0],b<<offset,bytes,engine_q);
     io #(HZ) uart(clk,reset,rx,op==3 && addr==32'h30004,
                   store && addr==32'h30004,b[7:0],tx,valid,busy,received,led);
 
@@ -83,14 +88,16 @@ endmodule
 // Simulation only. Exercise the pins a host would actually use.
 `ifdef SIM
 module tb;
+    parameter integer LANES = 16;
     localparam integer TICKS = 8;
     logic clk=0, reset=1, rx=1;
     wire tx;
     wire [2:0] led;
     logic [7:0] pixels [0:783];
     logic [15:0] expected [0:2];
+    logic [31:0] sums [0:344];
     logic [7:0] lo, hi;
-    cpu #(115200*TICKS) dut(clk,reset,rx,tx,led);
+    cpu #(115200*TICKS,LANES) dut(clk,reset,rx,tx,led);
     always #1 clk = ~clk;
 
     task automatic send_byte(input logic [7:0] value);
@@ -126,6 +133,14 @@ module tb;
             if ({hi,lo} !== expected[rank])
                 $fatal(1,"Expected %d, received %d",expected[rank],{hi,lo});
             $display("Guess %0d = %0d",rank+1,{hi,lo});
+        end
+        // The engine still holds the last layer's sums. Check all 345 of them.
+        if ($test$plusargs("mac")) begin
+            $readmemh("sums.hex",sums);
+            for (int i=0; i<345; ++i)
+                if (dut.mac.results[i] !== sums[i])
+                    $fatal(1,"Class %0d: expected sum %h, engine has %h",i,sums[i],dut.mac.results[i]);
+            $display("All 345 engine sums match NumPy");
         end
         $display("PASS total_cycles=%0d",dut.cycles);
         $finish;

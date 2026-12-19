@@ -42,16 +42,37 @@ def reference(model, pixels):
             x = x[:, :2*size, :2*size].reshape(len(w), size, 2, size, 2).max((2, 4))
 
 
-def write_weights(model):
+def write_engine_weights(model, lanes):
+    """Pack weights for mac_engine.sv. Returns each layer's first word address."""
+    words, bases = [], []
+    for i in range(5):
+        w = model[f"w{i}"]
+        rows = w.reshape(len(w), -1)
+        if rows.shape[1] > 2048 or len(rows) > 512:
+            raise ValueError(f"Layer {i} exceeds the MAC engine limits")
+        rows = np.pad(rows, ((0, 0), (0, -rows.shape[1] % lanes)))
+        bases.append(len(words))
+        # Lane 0 is the lowest byte, so it goes last in the hex number.
+        words += [row[::-1].tobytes().hex() for row in rows.reshape(-1, lanes)]
+    depth = 163840 // lanes
+    if len(words) > depth:
+        raise ValueError("Weights exceed the engine's 160 KiB")
+    words += ["00"*lanes] * (depth - len(words))
+    (BUILD / "weights.hex").write_text("\n".join(words) + "\n")
+    return bases
+
+
+def write_weights(model, mode, lanes):
     if len(model["names"]) != 345:
         raise ValueError("Expected 345 class names")
+    bases = write_engine_weights(model, lanes)
     with (BUILD / "weights.h").open("w") as out:
         a, b, c, h = [len(model[f"w{i}"]) for i in range(4)]
         if min(a,b,c,h) < 1 or max(a,b) > 128:
             raise ValueError("Check channel counts (first two must be 1-128)")
         shapes = [(a,1,3,3), (b,a,3,3), (c,b,3,3), (h,c*9), (345,h)]
         sizes = dict(C1=a, C2=b, C3=c, HIDDEN=h, FLAT=c*9, MAX_CHANNELS=max(a,b),
-                     BUFFER_A=max(a*196,c*9), BUFFER_B=max(b*49,h))
+                     BUFFER_A=max(a*196,c*9), BUFFER_B=max(b*49,h), LANES=lanes)
         for key, value in sizes.items():
             print(f"#define {key} {value}", file=out)
         for i, shape in enumerate(shapes):
@@ -60,14 +81,18 @@ def write_weights(model):
                     or b.dtype != np.int32 or not 0 <= shift <= 16):
                 raise ValueError(f"Check the CNN export at layer {i}")
             print(f"#define s{i} {shift}", file=out)
-            for name, kind, array in [(f"w{i}", "signed char", w), (f"b{i}", "int", b)]:
+            arrays = [(f"w{i}", "signed char", w), (f"b{i}", "int", b)]
+            if mode == "MAC":
+                print(f"#define w{i} {bases[i]}u", file=out)
+                arrays = arrays[1:]
+            for name, kind, array in arrays:
                 print(f"static const {kind} {name}[] = {{", file=out)
                 for row in array.reshape(shape[0], -1):
                     print(",".join(map(str, row)) + ",", file=out)
                 print("};", file=out)
 
 
-def build(accel):
+def build(mode):
     def zig(*args):
         subprocess.run([sys.executable, "-m", "ziglang", *args], cwd=BUILD, check=True)
     (BUILD / "link.ld").write_text("""
@@ -82,7 +107,7 @@ def build(accel):
     }""")
     for unit in ("runtime", "inference"):
         zig("clang", "-cc1", "-triple", "riscv32-unknown-elf", "-emit-obj",
-            "-O2", "-ffreestanding", "-I.", "-DACCEL" if accel else "-DSCALAR",
+            "-O2", "-ffreestanding", "-I.", "-D"+mode,
             f"../{unit}.c", "-o", unit+".o")
     zig("ld.lld", "-T", "link.ld", "--no-relax", "--oformat=binary",
         "runtime.o", "inference.o", "-o", "firmware.bin")
@@ -95,27 +120,32 @@ def top_three(model, pixels):
     return np.argsort(-reference(model, pixels), kind="stable")[:3]
 
 
-def prepare(model, accel, seed):
+def prepare(model, mode, seed, lanes):
     BUILD.mkdir(exist_ok=True)
-    write_weights(model)
-    build(accel)
+    write_weights(model, mode, lanes)
+    build(mode)
     pixels = np.random.default_rng(seed).integers(0, 128, 784, dtype=np.int8)
     labels = top_three(model, pixels)
     np.savetxt(BUILD / "pixels.hex", pixels, fmt="%02x")
     np.savetxt(BUILD / "expected.hex", labels, fmt="%04x")
+    sums = (reference(model, pixels) - model["b4"]).astype(np.uint32)
+    np.savetxt(BUILD / "sums.hex", sums, fmt="%08x")  # last layer before bias
     print("Expected IDs", labels, model["names"][labels])
 
 
-def simulate():
-    rtl = ["cpu.sv", "isa.sv", "memory.sv", "io.sv", "accelerator.sv"]
+def simulate(lanes, top="tb", mode=None):
+    plus = ["+mac"] if mode == "MAC" else []
+    rtl = ["cpu.sv", "isa.sv", "memory.sv", "io.sv", "accelerator.sv", "mac_engine.sv"]
+    if top == "mac_tb":
+        rtl = ["mac_engine.sv", "mac_engine_tb.sv"]
     if shutil.which("iverilog"):
-        subprocess.run(["iverilog", "-g2012", "-DSIM", "-s", "tb",
-                        "-o", BUILD / "tb.vvp", *rtl], check=True)
-        subprocess.run(["vvp", "tb.vvp"], cwd=BUILD, check=True)
+        subprocess.run(["iverilog", "-g2012", "-DSIM", "-s", top,
+                        f"-P{top}.LANES={lanes}", "-o", BUILD / "tb.vvp", *rtl], check=True)
+        subprocess.run(["vvp", "tb.vvp", *plus], cwd=BUILD, check=True)
     else:
         subprocess.run(["verilator", "--binary", "--timing", "-DSIM",
-                        "--top-module", "tb", *rtl], check=True)
-        subprocess.run([Path("obj_dir/Vtb").resolve()], cwd=BUILD, check=True)
+                        "--top-module", top, f"-GLANES={lanes}", *rtl], check=True)
+        subprocess.run([Path(f"obj_dir/V{top}").resolve(), *plus], cwd=BUILD, check=True)
 
 
 def stroke(image, a, b):
@@ -178,10 +208,16 @@ def draw(model, port):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["build", "sim", "draw"])
+    parser.add_argument("action", choices=["build", "sim", "draw", "test"])
     parser.add_argument("--model", type=Path, help="model.npz from the CNN exporter")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--scalar", action="store_true", help="disable packed dot products")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--scalar", dest="mode", action="store_const", const="SCALAR",
+                      default="ACCEL", help="disable packed dot products")
+    mode.add_argument("--mac", dest="mode", action="store_const", const="MAC",
+                      help="use the MAC engine")
+    parser.add_argument("--lanes", type=int, choices=[4, 8, 16, 32], default=16,
+                        help="multipliers in the MAC engine")
     parser.add_argument("--port", help="optional UART for the drawing window")
     args = parser.parse_args()
     if args.model:
@@ -190,9 +226,13 @@ if __name__ == "__main__":
     else:
         print("Random weights for testing only")
         model = random_model(args.seed)
-    if args.action == "draw":
+    if args.action == "test":
+        BUILD.mkdir(exist_ok=True)
+        write_engine_weights(model, args.lanes)
+        simulate(args.lanes, "mac_tb")
+    elif args.action == "draw":
         draw(model, args.port)
     else:
-        prepare(model, not args.scalar, args.seed)
+        prepare(model, args.mode, args.seed, args.lanes)
         if args.action == "sim":
-            simulate()
+            simulate(args.lanes, mode=args.mode)
