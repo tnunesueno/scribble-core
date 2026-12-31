@@ -22,11 +22,16 @@ module cpu #(parameter integer HZ=50000000, LANES=16)(
                      addr==32'h30004 ? {24'b0,received} :
                      addr==32'h30008 ? cycles :
                      engine ? engine_q : q>>offset;
+    // RAM answers one clock after it sees an address. Sending the next PC early
+    // keeps fetches at one per clock. A load holds the PC for one extra clock.
+    logic loaded;
+    wire stall=op==7'h03 && !loaded;
+    wire [31:0] fetch=reset ? 0 : stall ? pc : next_pc;
     isa decode(ins,imm);
-    memory mem(clk,pc[17:0],addr[17:0],b<<offset,mask,ins,q);
+    memory mem(clk,fetch[17:0],addr[17:0],b<<offset,mask,ins,q);
     accelerator lanes(a,b,dot);
     mac_engine #(LANES) mac(clk,reset,store && engine,addr[15:0],b<<offset,bytes,engine_q);
-    io #(HZ) uart(clk,reset,rx,op==3 && addr==32'h30004,
+    io #(HZ) uart(clk,reset,rx,op==3 && loaded && addr==32'h30004,
                   store && addr==32'h30004,b[7:0],tx,valid,busy,received,led);
 
     logic writeback,branch;
@@ -76,11 +81,12 @@ module cpu #(parameter integer HZ=50000000, LANES=16)(
         endcase
     end
     always_ff @(posedge clk) begin
-        if(reset) begin pc<=0; cycles<=0; end
+        if(reset) begin pc<=0; cycles<=0; loaded<=0; end
         else begin
             cycles<=cycles+1;
-            pc<=next_pc;
-            if(writeback && rd!=0) regs[rd]<=result;
+            loaded<=stall;
+            pc<=fetch;
+            if(writeback && !stall && rd!=0) regs[rd]<=result;
         end
     end
 endmodule

@@ -94,9 +94,9 @@ Generated files stay out of Git. The linker reserves 4 KiB for the stack.
 | 0x30008 | Free-running cycle counter |
 
 For hardware, omit SIM and choose cpu as top. The core implements an
-integer subset without traps or misaligned accesses. Its asynchronous RAM
-reads may use substantial distributed memory. Adapting to synchronous
-block RAM would require wait states. Board constraints, timing closure,
+integer subset without traps or misaligned accesses. RAM reads are clocked
+so the memory can map to block RAM. Loads take two clocks and every other
+instruction takes one. Board constraints, timing closure,
 resource usage and physical UART operation remain unverified.
 
 ## Georgia Tech Systems & Architecture challenge
